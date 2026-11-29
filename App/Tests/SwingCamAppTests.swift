@@ -26,6 +26,25 @@ final class SwingCamAppTests: XCTestCase {
         XCTAssertLessThan(data.count, 200_000)
     }
 
+    func testROIStorageRoundTrip() {
+        let roi = NormalizedRect(x: 0.1, y: 0.2, width: 0.3, height: 0.4)
+        XCTAssertEqual(CameraHomeView.decodeROI(CameraHomeView.encodeROI(roi)), roi)
+        XCTAssertNil(CameraHomeView.decodeROI(""))
+        XCTAssertNil(CameraHomeView.decodeROI("garbage"))
+    }
+
+    func testCaptureStatsTooDark() {
+        var stats = CaptureStats()
+        stats.lightLevel = 0.05
+        XCTAssertFalse(stats.isTooDark, "not judged before exposure is locked")
+        stats.isLocked = true
+        XCTAssertTrue(stats.isTooDark)
+        stats.lightLevel = 0.5
+        XCTAssertFalse(stats.isTooDark)
+        stats.isoLimited = true
+        XCTAssertTrue(stats.isTooDark)
+    }
+
     func testDeviceStatusSnapshot() {
         let status = DeviceStatus.snapshot(state: .idle, fps: 0, lightLevel: 0)
         XCTAssertEqual(status.state, .idle)

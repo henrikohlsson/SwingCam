@@ -1,118 +1,242 @@
 import SwiftUI
 import SwingCore
 
-/// Camera mode. Milestone 2: connection + fake test shots + heartbeat.
-/// Real 240 fps capture arrives in milestone 4.
+/// Camera mode: 240 fps preview with ROI, live fps / light HUD, heartbeat to the display.
+/// Shot detection arrives in milestone 5.
 struct CameraHomeView: View {
     let onSwitchRole: () -> Void
 
     @StateObject private var peer = PeerConnection(mode: .camera)
+    @StateObject private var capture = CaptureController()
+    @StateObject private var bridge = PreviewBridge()
     @Environment(\.scenePhase) private var scenePhase
+
+    @AppStorage("roiJSON") private var roiJSON = ""
+    @AppStorage("shutterDenominator") private var shutterDenominator = 2000.0
+    @State private var roi = NormalizedRect.defaultROI
+    @State private var editingROI = false
     @State private var testClub: Club = .iron7
-    @State private var sentCount = 0
-    @State private var lastSendFailed = false
     @State private var showLog = false
 
     private let heartbeat = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    private let shutterOptions: [Double] = [1000, 2000, 3000, 4000]
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                VStack(spacing: 20) {
-                    ConnectionBadge(peers: peer.connectedPeers, isSearching: peer.isRunning)
+        ZStack {
+            Color.black.ignoresSafeArea()
 
-                    VStack(spacing: 6) {
-                        Text("TEST MODE")
-                            .font(.system(size: 44, weight: .heavy))
-                            .foregroundStyle(Theme.accent)
-                        Text("Camera capture comes in milestone 4")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.label)
-                    }
-                    .padding(.vertical, 24)
-
-                    if peer.remoteProtocolMismatch {
-                        Text("Display runs a different build. Install the same .ipa on both phones.")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.warning)
-                            .multilineTextAlignment(.center)
-                    }
-
-                    VStack(spacing: 12) {
-                        Picker("Club", selection: $testClub) {
-                            ForEach(Club.allCases) { club in
-                                Text(club.displayName).tag(club)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .tint(.white)
-
-                        Button {
-                            sendTestShot()
-                        } label: {
-                            Label("Send test shot", systemImage: "paperplane.fill")
-                                .font(.title3.bold())
-                                .frame(maxWidth: .infinity)
-                                .padding()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Theme.accent)
-                        .disabled(!peer.isConnected)
-                        .accessibilityIdentifier("camera.sendTestShot")
-
-                        Text(statusText)
-                            .font(.footnote)
-                            .foregroundStyle(lastSendFailed ? Theme.bad : Theme.label)
-                    }
-                    .padding(20)
-                    .background(Theme.tile, in: RoundedRectangle(cornerRadius: 16))
-
-                    Spacer()
-                }
-                .padding(20)
+            switch capture.authorization {
+            case .denied:
+                messageView(
+                    icon: "camera.fill",
+                    text: "Camera access is off.\nSettings → SwingCam → Camera."
+                )
+            default:
+                CameraPreview(session: capture.session, bridge: bridge)
+                    .ignoresSafeArea()
+                ROIOverlay(roi: $roi, bridge: bridge, editing: editingROI)
+                    .ignoresSafeArea()
             }
-            .navigationTitle("Camera")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Switch role", action: onSwitchRole)
+
+            VStack(spacing: 8) {
+                topBar
+                if let error = capture.errorText {
+                    banner(error, color: Theme.bad)
+                } else if capture.stats.isTooDark {
+                    banner("Too dark for a 1/\(Int(shutterDenominator)) s shutter. Add light or use a slower shutter.", color: Theme.warning)
+                } else if peer.remoteProtocolMismatch {
+                    banner("Display runs a different build. Install the same .ipa on both phones.", color: Theme.warning)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showLog = true } label: { Image(systemName: "doc.text.magnifyingglass") }
-                        .accessibilityLabel("Log")
+                Spacer()
+                if editingROI {
+                    banner("Drag the box over the ball and its first ~30 cm of flight. Drag the corner to resize.", color: Theme.accent)
                 }
+                bottomBar
             }
-            .sheet(isPresented: $showLog) { LogView() }
+            .padding(10)
         }
+        .statusBarHidden()
+        .sheet(isPresented: $showLog) { LogView() }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            roi = Self.decodeROI(roiJSON) ?? .defaultROI
+            capture.roi = roi
+            capture.shutterDenominator = shutterDenominator
+            capture.start()
             peer.start()
         }
         .onDisappear {
+            capture.stop()
             peer.stop()
             UIApplication.shared.isIdleTimerDisabled = false
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { peer.restartDiscovery() }
+            switch phase {
+            case .active:
+                capture.start()
+                peer.restartDiscovery()
+            case .background:
+                capture.stop()
+            default:
+                break
+            }
+        }
+        .onChange(of: roi) { _, newValue in
+            capture.roi = newValue
+            roiJSON = Self.encodeROI(newValue)
+        }
+        .onReceive(capture.$device) { device in
+            bridge.follow(device: device)
         }
         .onReceive(heartbeat) { _ in
             guard peer.isConnected else { return }
-            peer.send(.status(DeviceStatus.snapshot(state: .idle, fps: 0, lightLevel: 0)))
+            let stats = capture.stats
+            peer.send(.status(DeviceStatus.snapshot(state: .idle, fps: stats.fps, lightLevel: stats.lightLevel)))
         }
     }
 
-    private var statusText: String {
-        if !peer.isConnected { return "Open SwingCam in Display mode on the other phone." }
-        if lastSendFailed { return "Last send failed, see log." }
-        return sentCount == 0 ? "Ready to send." : "Sent \(sentCount) test shot(s)."
+    // MARK: - HUD
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            ConnectionBadge(peers: peer.connectedPeers, isSearching: peer.isRunning)
+            Spacer(minLength: 0)
+            hudPill {
+                Text(String(format: "%.0f fps", capture.stats.fps))
+                    .font(.headline.monospacedDigit())
+                    .foregroundStyle(fpsColor)
+                if capture.stats.droppedFrames > 0 {
+                    Text("drop \(capture.stats.droppedFrames)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Theme.label)
+                }
+            }
+            hudPill {
+                Image(systemName: "sun.max.fill")
+                    .foregroundStyle(capture.stats.isTooDark ? Theme.warning : .white)
+                Text("\(Int(capture.stats.lightLevel * 100))%")
+                    .font(.caption.monospacedDigit())
+            }
+            hudPill {
+                Text(exposureText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(capture.stats.isLocked ? .white : Theme.warning)
+            }
+        }
     }
+
+    private var bottomBar: some View {
+        HStack(spacing: 10) {
+            hudPill {
+                Text(capture.stats.isRunning ? "LIVE" : "STARTING")
+                    .font(.title3.weight(.heavy))
+                    .foregroundStyle(capture.stats.isRunning ? Theme.good : Theme.warning)
+                Text(capture.stats.formatText)
+                    .font(.caption2)
+                    .foregroundStyle(Theme.label)
+            }
+            Spacer(minLength: 0)
+
+            Button {
+                editingROI.toggle()
+            } label: {
+                Label(editingROI ? "Done" : "ROI", systemImage: "viewfinder")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(editingROI ? Theme.accent : Color(white: 0.2))
+
+            Button {
+                capture.relock()
+            } label: {
+                Label("Lock", systemImage: "lock.rotation")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color(white: 0.2))
+
+            Menu {
+                Picker("Shutter", selection: Binding(
+                    get: { shutterDenominator },
+                    set: { value in
+                        shutterDenominator = value
+                        capture.setShutter(denominator: value)
+                    }
+                )) {
+                    ForEach(shutterOptions, id: \.self) { Text("1/\(Int($0)) s").tag($0) }
+                }
+                Section("Test") {
+                    Picker("Test club", selection: $testClub) {
+                        ForEach(Club.allCases) { Text($0.displayName).tag($0) }
+                    }
+                    Button { sendTestShot() } label: { Label("Send test shot", systemImage: "paperplane") }
+                        .disabled(!peer.isConnected)
+                }
+                Button { showLog = true } label: { Label("Show log", systemImage: "doc.text.magnifyingglass") }
+                Button(action: onSwitchRole) { Label("Switch role", systemImage: "arrow.left.arrow.right") }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.title2)
+                    .padding(8)
+                    .background(Color(white: 0.2), in: Circle())
+            }
+            .accessibilityLabel("Menu")
+        }
+        .foregroundStyle(.white)
+    }
+
+    private func hudPill<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 6, content: content)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.black.opacity(0.6), in: Capsule())
+    }
+
+    private func banner(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.footnote.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .foregroundStyle(.black)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(color, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func messageView(icon: String, text: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 44))
+            Text(text).multilineTextAlignment(.center)
+        }
+        .foregroundStyle(Theme.label)
+    }
+
+    private var fpsColor: Color {
+        let fps = capture.stats.fps
+        if fps >= 230 { return Theme.good }
+        if fps >= 180 { return Theme.warning }
+        return Theme.bad
+    }
+
+    private var exposureText: String {
+        let s = capture.stats
+        guard s.exposureSeconds > 0 else { return "AE" }
+        let lock = s.isLocked ? "" : " AUTO"
+        return String(format: "1/%.0f ISO %.0f", 1 / s.exposureSeconds, s.iso) + lock
+    }
+
+    // MARK: - Actions
 
     private func sendTestShot() {
         let shot = FakeShotGenerator.makeShot(club: testClub)
-        let jpeg = FakeStrobeRenderer.jpeg(for: shot)
-        let ok = peer.send(.shot(shot, strobeJPEG: jpeg))
-        lastSendFailed = !ok
-        if ok { sentCount += 1 }
+        peer.send(.shot(shot, strobeJPEG: FakeStrobeRenderer.jpeg(for: shot)))
+    }
+
+    static func encodeROI(_ roi: NormalizedRect) -> String {
+        guard let data = try? JSONEncoder().encode(roi) else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func decodeROI(_ json: String) -> NormalizedRect? {
+        guard !json.isEmpty else { return nil }
+        return try? JSONDecoder().decode(NormalizedRect.self, from: Data(json.utf8))
     }
 }
