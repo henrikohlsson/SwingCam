@@ -61,7 +61,7 @@ struct CameraHomeView: View {
         .sheet(isPresented: $showClubPicker) { ClubPickerSheet(selection: $testClub) }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
-            roi =Self.decodeROI(roiJSON) ?? .defaultROI
+            roi = Self.decodeROI(roiJSON) ?? .defaultROI
             capture.roi = roi
             capture.shutterDenominator = shutterDenominator
             capture.start()
