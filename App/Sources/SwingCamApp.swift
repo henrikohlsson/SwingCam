@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 
 @main
@@ -11,5 +12,6 @@ struct SwingCamApp: App {
             RootView()
                 .preferredColorScheme(.dark)
         }
+        .modelContainer(for: [SessionRecord.self, ShotRecord.self])
     }
 }
