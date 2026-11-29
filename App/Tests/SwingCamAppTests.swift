@@ -42,7 +42,9 @@ final class SwingCamAppTests: XCTestCase {
         stats.lightLevel = 0.5
         XCTAssertFalse(stats.isTooDark)
         stats.isoLimited = true
-        XCTAssertTrue(stats.isTooDark)
+        XCTAssertFalse(stats.isTooDark, "ISO at max is fine when the image is actually bright")
+        stats.lightLevel = 0.92
+        XCTAssertFalse(stats.isTooDark)
     }
 
     func testDeviceStatusSnapshot() {

@@ -11,14 +11,18 @@ struct CaptureStats: Equatable {
     var lightLevel: Double = 0
     var iso: Float = 0
     var exposureSeconds: Double = 0
-    /// True when ISO hit the format maximum, so the image is darker than wanted.
+    /// True when ISO hit the format maximum, so the image is darker than auto exposure.
+    /// Informational only: the measured brightness decides whether it is too dark.
     var isoLimited = false
     var isLocked = false
     var formatText = ""
     var isRunning = false
 
-    /// Too little light for a short shutter: ball will blur or vanish in noise.
-    var isTooDark: Bool { isLocked && (isoLimited || lightLevel < 0.12) }
+    /// Below this ROI brightness (after locking) the ball gets lost in noise.
+    static let tooDarkThreshold = 0.10
+
+    /// Too little light for the short shutter, judged from the real locked image.
+    var isTooDark: Bool { isLocked && lightLevel < Self.tooDarkThreshold }
 }
 
 enum CaptureError: LocalizedError {
@@ -265,7 +269,7 @@ final class CaptureController: NSObject, ObservableObject {
         device.setExposureModeCustom(duration: duration, iso: iso, completionHandler: nil)
         isLocked = true
         log.log(String(format: "Locked: 1/%.0f s, ISO %.0f (auto was 1/%.0f s ISO %.0f)%@",
-                       1 / seconds, iso, 1 / autoSeconds, device.iso, isoLimited ? " - ISO AT MAX, too dark" : ""))
+                       1 / seconds, iso, 1 / autoSeconds, device.iso, isoLimited ? " - ISO at max, image darker than auto" : ""))
     }
 
     /// Applies a new shutter speed by re-running the lock sequence.

@@ -219,7 +219,7 @@ struct CameraHomeView: View {
     private var exposureText: String {
         let s = capture.stats
         guard s.exposureSeconds > 0 else { return "AE" }
-        let lock = s.isLocked ? "" : " AUTO"
+        let lock = s.isLocked ? (s.isoLimited ? " MAX" : "") : " AUTO"
         return String(format: "1/%.0f ISO %.0f", 1 / s.exposureSeconds, s.iso) + lock
     }
 
