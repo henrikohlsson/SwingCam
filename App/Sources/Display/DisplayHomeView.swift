@@ -76,6 +76,7 @@ struct DisplayChrome: ViewModifier {
     @AppStorage(DisplayModel.selectedClubKey) private var selectedClub: Club = .iron7
     @AppStorage("speedUnit") private var speedUnit: SpeedUnit = .mph
     @AppStorage("distanceUnit") private var distanceUnit: DistanceUnit = .meters
+    @State private var showClubPicker = false
 
     func body(content: Content) -> some View {
         content
@@ -103,10 +104,8 @@ struct DisplayChrome: ViewModifier {
                     .accessibilityLabel("Menu")
                 }
                 ToolbarItem(placement: .principal) {
-                    Menu {
-                        Picker("Club", selection: $selectedClub) {
-                            ForEach(Club.allCases) { Text($0.displayName).tag($0) }
-                        }
+                    Button {
+                        showClubPicker = true
                     } label: {
                         HStack(spacing: 4) {
                             Text(selectedClub.displayName).font(.headline)
@@ -129,6 +128,9 @@ struct DisplayChrome: ViewModifier {
                     }
                     .accessibilityLabel("Units")
                 }
+            }
+            .sheet(isPresented: $showClubPicker) {
+                ClubPickerSheet(selection: $selectedClub)
             }
     }
 }

@@ -17,6 +17,7 @@ struct CameraHomeView: View {
     @State private var editingROI = false
     @State private var testClub: Club = .iron7
     @State private var showLog = false
+    @State private var showClubPicker = false
 
     private let heartbeat = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     private let shutterOptions: [Double] = [1000, 2000, 3000, 4000]
@@ -57,9 +58,10 @@ struct CameraHomeView: View {
         }
         .statusBarHidden()
         .sheet(isPresented: $showLog) { LogView() }
+        .sheet(isPresented: $showClubPicker) { ClubPickerSheet(selection: $testClub) }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
-            roi = Self.decodeROI(roiJSON) ?? .defaultROI
+            roi =Self.decodeROI(roiJSON) ?? .defaultROI
             capture.roi = roi
             capture.shutterDenominator = shutterDenominator
             capture.start()
@@ -164,8 +166,8 @@ struct CameraHomeView: View {
                     ForEach(shutterOptions, id: \.self) { Text("1/\(Int($0)) s").tag($0) }
                 }
                 Section("Test") {
-                    Picker("Test club", selection: $testClub) {
-                        ForEach(Club.allCases) { Text($0.displayName).tag($0) }
+                    Button { showClubPicker = true } label: {
+                        Label("Test club: \(testClub.shortName)", systemImage: "figure.golf")
                     }
                     Button { sendTestShot() } label: { Label("Send test shot", systemImage: "paperplane") }
                         .disabled(!peer.isConnected)
