@@ -2,9 +2,13 @@ import SwiftUI
 
 @main
 struct SwingCamApp: App {
+    init() {
+        AppLog.shared.log("SwingCam \(AppInfo.versionString) launched")
+    }
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            RootView()
                 .preferredColorScheme(.dark)
         }
     }
