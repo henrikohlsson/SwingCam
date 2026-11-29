@@ -15,6 +15,8 @@ struct DisplayHomeView: View {
     @State private var lastStatusAt: Date?
     @State private var now = Date()
     @State private var showLog = false
+    @AppStorage("speedUnit") private var speedUnit: SpeedUnit = .mph
+    @AppStorage("distanceUnit") private var distanceUnit: DistanceUnit = .meters
 
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
@@ -76,7 +78,18 @@ struct DisplayHomeView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Switch role", action: onSwitchRole)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("Speed", selection: $speedUnit) {
+                            ForEach(SpeedUnit.allCases) { Text($0.label).tag($0) }
+                        }
+                        Picker("Distance", selection: $distanceUnit) {
+                            ForEach(DistanceUnit.allCases) { Text($0.label).tag($0) }
+                        }
+                    } label: {
+                        Image(systemName: "ruler")
+                    }
+                    .accessibilityLabel("Units")
                     Button { showLog = true } label: { Image(systemName: "doc.text.magnifyingglass") }
                         .accessibilityLabel("Log")
                 }
@@ -143,10 +156,10 @@ struct DisplayHomeView: View {
     private func tiles(for s: Shot) -> [ShotTile] {
         let est = s.spinIsEstimated
         return [
-            ShotTile(title: "BALL SPEED", value: fmt(Units.kmh(fromMps: s.ballSpeed), 1), unit: "km/h", estimated: false),
+            ShotTile(title: "BALL SPEED", value: fmt(speedUnit.convert(mps: s.ballSpeed), 1), unit: speedUnit.label, estimated: false),
             ShotTile(title: "LAUNCH ANGLE", value: fmt(s.launchAngle, 1), unit: "deg", estimated: false),
-            ShotTile(title: "CARRY", value: fmt(s.carry, 1), unit: "m", estimated: est),
-            ShotTile(title: "APEX HEIGHT", value: fmt(s.apexHeight, 1), unit: "m", estimated: est),
+            ShotTile(title: "CARRY", value: fmt(s.carry.map { distanceUnit.convert(meters: $0) }, 1), unit: distanceUnit.label, estimated: est),
+            ShotTile(title: "APEX HEIGHT", value: fmt(s.apexHeight.map { distanceUnit.convert(meters: $0) }, 1), unit: distanceUnit.label, estimated: est),
             ShotTile(title: "DESCENT ANGLE", value: fmt(s.descentAngle, 1), unit: "deg", estimated: est),
             ShotTile(title: "FLIGHT TIME", value: fmt(s.flightTime, 1), unit: "s", estimated: est),
             ShotTile(title: "SPIN RATE", value: fmt(s.spinRate, 0), unit: "rpm", estimated: est),

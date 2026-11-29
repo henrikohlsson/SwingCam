@@ -31,6 +31,15 @@ final class UnitsTests: XCTestCase {
         XCTAssertEqual(Units.feet(fromMeters: 0.3048), 1, accuracy: 1e-9)
     }
 
+    func testSpeedAndDistanceUnits() {
+        XCTAssertEqual(SpeedUnit.mph.convert(mps: 44.704), 100, accuracy: 1e-6)
+        XCTAssertEqual(SpeedUnit.kmh.convert(mps: 10), 36, accuracy: 1e-9)
+        XCTAssertEqual(DistanceUnit.yards.convert(meters: 91.44), 100, accuracy: 1e-9)
+        XCTAssertEqual(DistanceUnit.meters.convert(meters: 150), 150, accuracy: 1e-9)
+        XCTAssertEqual(SpeedUnit.mph.label, "mph")
+        XCTAssertEqual(DistanceUnit.yards.label, "yd")
+    }
+
     func testUnitSystemHelpers() {
         XCTAssertEqual(Units.speed(10, in: .metric), 36, accuracy: 1e-9)
         XCTAssertEqual(Units.distance(91.44, in: .imperial), 100, accuracy: 1e-9)

@@ -4,6 +4,35 @@ public enum UnitSystem: String, Codable, CaseIterable, Sendable {
     case imperial
 }
 
+/// Speed display unit, chosen independently from distances
+/// (many golfers use mph for speed and meters for distance).
+public enum SpeedUnit: String, Codable, CaseIterable, Identifiable, Sendable {
+    case mph
+    case kmh
+
+    public var id: String { rawValue }
+    public var label: String { self == .mph ? "mph" : "km/h" }
+
+    /// Converts a speed in m/s to this unit.
+    public func convert(mps: Double) -> Double {
+        self == .mph ? Units.mph(fromMps: mps) : Units.kmh(fromMps: mps)
+    }
+}
+
+/// Distance display unit for carry and apex.
+public enum DistanceUnit: String, Codable, CaseIterable, Identifiable, Sendable {
+    case meters
+    case yards
+
+    public var id: String { rawValue }
+    public var label: String { self == .meters ? "m" : "yd" }
+
+    /// Converts a distance in meters to this unit.
+    public func convert(meters: Double) -> Double {
+        self == .meters ? meters : Units.yards(fromMeters: meters)
+    }
+}
+
 /// Unit conversions from SI.
 public enum Units {
     public static let metersPerYard = 0.9144

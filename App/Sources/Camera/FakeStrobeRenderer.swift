@@ -35,7 +35,7 @@ enum FakeStrobeRenderer {
                 cg.strokeEllipse(in: CGRect(x: x - radius - 3, y: y - radius - 3, width: radius * 2 + 6, height: radius * 2 + 6))
             }
 
-            let text = String(format: "TEST SHOT  %.1f km/h  %.1f°", Units.kmh(fromMps: shot.ballSpeed), shot.launchAngle)
+            let text = String(format: "TEST SHOT  %.1f mph  %.1f°", Units.mph(fromMps: shot.ballSpeed), shot.launchAngle)
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.monospacedSystemFont(ofSize: 16, weight: .semibold),
                 .foregroundColor: UIColor.orange,
