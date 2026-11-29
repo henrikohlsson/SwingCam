@@ -66,6 +66,20 @@ final class PreviewBridge: ObservableObject {
         return layer.layerRectConverted(fromMetadataOutputRect: roi.cgRect)
     }
 
+    /// Processing-frame pixel position to on-screen point.
+    func screenPoint(x: Double, y: Double, imageWidth: Int, imageHeight: Int) -> CGPoint? {
+        guard let layer, layer.connection != nil else { return nil }
+        return layer.layerPointConverted(fromCaptureDevicePoint: CGPoint(x: x / Double(imageWidth), y: y / Double(imageHeight)))
+    }
+
+    /// Processing-frame pixel rect to on-screen rect.
+    func screenRect(x: Double, y: Double, width: Double, height: Double, imageWidth: Int, imageHeight: Int) -> CGRect? {
+        screenRect(for: NormalizedRect(
+            x: x / Double(imageWidth), y: y / Double(imageHeight),
+            width: width / Double(imageWidth), height: height / Double(imageHeight)
+        ))
+    }
+
     /// On-screen rect to sensor-normalized ROI.
     func roi(from screenRect: CGRect) -> NormalizedRect? {
         guard let layer, layer.connection != nil else { return nil }

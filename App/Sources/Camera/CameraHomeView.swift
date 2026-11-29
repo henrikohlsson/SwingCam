@@ -18,6 +18,9 @@ struct CameraHomeView: View {
     @State private var testClub: Club = .iron7
     @State private var showLog = false
     @State private var showClubPicker = false
+    @State private var showDebugMask = false
+    @State private var showVideoTest = false
+    @State private var enlargedShot: CapturedShot?
 
     private let heartbeat = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     private let shutterOptions: [Double] = [1000, 2000, 3000, 4000]
@@ -37,6 +40,10 @@ struct CameraHomeView: View {
                     .ignoresSafeArea()
                 ROIOverlay(roi: $roi, bridge: bridge, editing: editingROI)
                     .ignoresSafeArea()
+                if !editingROI {
+                    DetectionOverlayView(overlay: capture.overlay, bridge: bridge)
+                        .ignoresSafeArea()
+                }
             }
 
             VStack(spacing: 8) {
@@ -47,6 +54,41 @@ struct CameraHomeView: View {
                     banner("Too dark for a 1/\(Int(shutterDenominator)) s shutter. Add light or use a slower shutter.", color: Theme.warning)
                 } else if peer.remoteProtocolMismatch {
                     banner("Display runs a different build. Install the same .ipa on both phones.", color: Theme.warning)
+                }
+                HStack(alignment: .top) {
+                    if showDebugMask, let mask = capture.overlay.mask {
+                        Image(decorative: mask, scale: 1)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 200)
+                            .border(Theme.accent)
+                            .overlay(alignment: .topLeading) {
+                                Text("mask ≥ \(capture.overlay.threshold)")
+                                    .font(.caption2.monospacedDigit())
+                                    .padding(2)
+                                    .background(.black.opacity(0.6))
+                            }
+                    }
+                    Spacer()
+                    if let shot = capture.lastShot {
+                        Button { enlargedShot = shot } label: {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                if let image = shot.strobe {
+                                    Image(uiImage: image)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 180)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                }
+                                Text(String(format: "%d pts · %.0f px/s",
+                                            shot.track.points.count, shot.track.approximatePixelSpeed ?? 0))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(4)
+                            .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
                 }
                 Spacer()
                 if editingROI {
@@ -59,6 +101,8 @@ struct CameraHomeView: View {
         .statusBarHidden()
         .sheet(isPresented: $showLog) { LogView() }
         .sheet(isPresented: $showClubPicker) { ClubPickerSheet(selection: $testClub) }
+        .sheet(isPresented: $showVideoTest) { VideoTestView(cameraROI: roi) }
+        .sheet(item: $enlargedShot) { shot in StrobeDetailView(shot: shot) }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             roi = Self.decodeROI(roiJSON) ?? .defaultROI
@@ -87,13 +131,19 @@ struct CameraHomeView: View {
             capture.roi = newValue
             roiJSON = Self.encodeROI(newValue)
         }
+        .onChange(of: editingROI) { _, editing in
+            if !editing { capture.resetDetection() }
+        }
+        .onChange(of: showDebugMask) { _, enabled in
+            capture.setDebugMask(enabled)
+        }
         .onReceive(capture.$device) { device in
             bridge.follow(device: device)
         }
         .onReceive(heartbeat) { _ in
             guard peer.isConnected else { return }
             let stats = capture.stats
-            peer.send(.status(DeviceStatus.snapshot(state: .idle, fps: stats.fps, lightLevel: stats.lightLevel)))
+            peer.send(.status(DeviceStatus.snapshot(state: capture.overlay.state, fps: stats.fps, lightLevel: stats.lightLevel)))
         }
     }
 
@@ -120,6 +170,11 @@ struct CameraHomeView: View {
                     .font(.caption.monospacedDigit())
             }
             hudPill {
+                Text(String(format: "%.1f ms", capture.overlay.processingMs))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(capture.overlay.processingMs > 3.5 ? Theme.bad : .white)
+            }
+            hudPill {
                 Text(exposureText)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(capture.stats.isLocked ? .white : Theme.warning)
@@ -129,13 +184,14 @@ struct CameraHomeView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 10) {
-            hudPill {
-                Text(capture.stats.isRunning ? "LIVE" : "STARTING")
-                    .font(.title3.weight(.heavy))
-                    .foregroundStyle(capture.stats.isRunning ? Theme.good : Theme.warning)
-                Text(capture.stats.formatText)
-                    .font(.caption2)
-                    .foregroundStyle(Theme.label)
+            if capture.stats.isRunning {
+                StateBadge(state: capture.overlay.state)
+            } else {
+                hudPill {
+                    Text("STARTING")
+                        .font(.title3.weight(.heavy))
+                        .foregroundStyle(Theme.warning)
+                }
             }
             Spacer(minLength: 0)
 
@@ -164,6 +220,11 @@ struct CameraHomeView: View {
                     }
                 )) {
                     ForEach(shutterOptions, id: \.self) { Text("1/\(Int($0)) s").tag($0) }
+                }
+                Section("Detection") {
+                    Button { showVideoTest = true } label: { Label("Video test…", systemImage: "film") }
+                    Toggle(isOn: $showDebugMask) { Label("Debug mask", systemImage: "square.dashed") }
+                    Button { capture.resetDetection() } label: { Label("Reset detection", systemImage: "arrow.counterclockwise") }
                 }
                 Section("Test") {
                     Button { showClubPicker = true } label: {

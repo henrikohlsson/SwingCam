@@ -85,9 +85,28 @@ final class CaptureController: NSObject, ObservableObject {
         set { settingsLock.lock(); _shutterDenominator = newValue; settingsLock.unlock() }
     }
 
+    /// Detection overlay for the preview, published ~15 times per second.
+    @Published private(set) var overlay = DetectionOverlay()
+    /// Most recent detected shot.
+    @Published private(set) var lastShot: CapturedShot?
+    /// Called on the main thread for every detected shot.
+    var onShot: ((CapturedShot) -> Void)?
+
+    /// Shows the threshold mask in the debug overlay.
+    func setDebugMask(_ enabled: Bool) {
+        videoQueue.async { self.processor.debugMask = enabled }
+    }
+
+    /// Forget the current ball and start looking again.
+    func resetDetection() {
+        videoQueue.async { self.processor.reset() }
+    }
+
     // Video queue state.
     let ring = FrameRingBuffer(width: processingWidth, height: processingHeight, capacity: ringCapacity)
-    private var scaled = [UInt8](repeating: 0, count: processingWidth * processingHeight)
+    private lazy var processor = FrameProcessor(ring: ring)
+    private var frame = GrayImage(width: processingWidth, height: processingHeight)
+    private var lastOverlayPublish = 0.0
     private var fpsMeter = FPSMeter(window: 1.0)
     private var droppedFrames = 0
     private var frameCounter = 0
@@ -287,37 +306,44 @@ extension CaptureController: AVCaptureVideoDataOutputSampleBufferDelegate {
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         fpsMeter.add(timestamp)
 
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-        guard let luma = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) else { return }
-
-        var source = vImage_Buffer(
-            data: luma,
-            height: vImagePixelCount(CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)),
-            width: vImagePixelCount(CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)),
-            rowBytes: CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
-        )
-        let width = Self.processingWidth
-        let height = Self.processingHeight
-        scaled.withUnsafeMutableBytes { dst in
-            var target = vImage_Buffer(
-                data: dst.baseAddress,
-                height: vImagePixelCount(height),
-                width: vImagePixelCount(width),
-                rowBytes: width
-            )
-            vImageScale_Planar8(&source, &target, nil, vImage_Flags(kvImageNoFlags))
-        }
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+              LumaScaler.scale(pixelBuffer, into: &frame) else { return }
+        frame.timestamp = timestamp
         // Copy into our own ring buffer; the CVPixelBuffer goes back to the pool.
-        scaled.withUnsafeBufferPointer { ring.append(pixels: $0, timestamp: timestamp) }
+        ring.append(frame)
+
+        let currentROI = roi
+        let result = processor.process(frame, roi: currentROI)
 
         frameCounter += 1
         if frameCounter % 8 == 0 {
-            let rect = roi.pixelRect(width: width, height: height)
-            lightLevel = scaled.withUnsafeBufferPointer {
-                GrayStats.meanBrightness(pixels: $0, width: width, height: height, rect: rect, step: 4)
-            } / 255
+            lightLevel = frame.meanBrightness(in: currentROI.pixelRect(width: frame.width, height: frame.height), step: 4) / 255
+        }
+
+        if let shot = result.shot {
+            log.log(String(format: "SHOT: %d points, %.0f px/s, address r=%.1f px",
+                           shot.track.points.count, shot.track.approximatePixelSpeed ?? 0, shot.track.address.radius))
+            DispatchQueue.main.async {
+                self.lastShot = shot
+                self.onShot?(shot)
+            }
+        }
+        for event in result.events {
+            switch event {
+            case .stateChanged(let state):
+                log.log("State: \(state.label)")
+            case .lost(let reason):
+                log.log("Shot lost: \(reason)")
+            case .shot:
+                break
+            }
+        }
+
+        let stateChanged = result.events.contains { if case .stateChanged = $0 { return true } else { return false } }
+        if stateChanged || timestamp - lastOverlayPublish >= 1.0 / 15 {
+            lastOverlayPublish = timestamp
+            let overlay = processor.overlay()
+            DispatchQueue.main.async { self.overlay = overlay }
         }
 
         if timestamp - lastPublish >= 0.25 {
