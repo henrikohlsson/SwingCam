@@ -1,0 +1,74 @@
+# XcodeGen spec. The .xcodeproj is generated in CI and never committed.
+name: SwingCam
+
+options:
+  bundleIdPrefix: com.henrikohlsson
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+packages:
+  SwingCore:
+    path: SwingCore
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  SwingCam:
+    type: application
+    platform: iOS
+    sources:
+      - App/Sources
+    dependencies:
+      - package: SwingCore
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: SwingCam
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSCameraUsageDescription: SwingCam films the golf ball at 240 fps to measure ball speed and launch angle.
+        NSPhotoLibraryUsageDescription: SwingCam reads slow-motion videos from your library to test shot detection.
+        NSLocalNetworkUsageDescription: SwingCam sends shot data between the camera iPhone and the display iPhone.
+        NSBonjourServices:
+          - _swingcam._tcp
+          - _swingcam._udp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.henrikohlsson.swingcam
+        PRODUCT_NAME: SwingCam
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_PREVIEWS: YES
+
+  SwingCamTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - App/Tests
+    dependencies:
+      - target: SwingCam
+      - package: SwingCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.henrikohlsson.swingcam.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  SwingCam:
+    build:
+      targets:
+        SwingCam: all
+    test:
+      targets:
+        - SwingCamTests

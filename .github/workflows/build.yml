@@ -1,0 +1,104 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-tests:
+    name: SwingCore tests (Linux)
+    runs-on: ubuntu-latest
+    container: swift:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift version
+        run: swift --version
+      - name: Test SwingCore
+        run: swift test --package-path SwingCore
+
+  ios:
+    name: iOS build and test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest stable Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|release_candidate|_rc' | sort -V | tail -n 1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Pick iPhone simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          devices = json.load(sys.stdin)["devices"]
+          best = None
+          for runtime, items in devices.items():
+              m = re.search(r"iOS-(\d+)-(\d+)", runtime)
+              if not m:
+                  continue
+              ver = (int(m.group(1)), int(m.group(2)))
+              for d in items:
+                  if d["name"].startswith("iPhone") and (best is None or ver > best[0]):
+                      best = (ver, d["udid"], d["name"])
+          if best is None:
+              sys.exit("No available iPhone simulator")
+          print(best[1])
+          print(f"Simulator: {best[2]} iOS {best[0][0]}.{best[0][1]}", file=sys.stderr)
+          ')
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests on simulator
+        run: |
+          xcodebuild test \
+            -project SwingCam.xcodeproj \
+            -scheme SwingCam \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build/dd-sim \
+            -quiet \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build for device (unsigned)
+        run: |
+          xcodebuild build \
+            -project SwingCam.xcodeproj \
+            -scheme SwingCam \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build/dd-device \
+            -quiet \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package .ipa
+        run: |
+          APP=build/dd-device/Build/Products/Release-iphoneos/SwingCam.app
+          test -d "$APP"
+          rm -rf build/Payload build/SwingCam.ipa
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          (cd build && zip -qry SwingCam.ipa Payload)
+          ls -lh build/SwingCam.ipa
+
+      - name: Upload .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: SwingCam-ipa
+          path: build/SwingCam.ipa
+          retention-days: 7
+          if-no-files-found: error
