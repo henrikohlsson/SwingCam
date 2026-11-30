@@ -13,7 +13,7 @@ public enum WireMessage: Codable, Equatable, Sendable {
 /// JSON encoding for `WireMessage`.
 public enum WireCodec {
     /// Bump when the message format changes incompatibly.
-    public static let protocolVersion = 1
+    public static let protocolVersion = 2
 
     public static func encode(_ message: WireMessage) throws -> Data {
         try JSONEncoder().encode(message)

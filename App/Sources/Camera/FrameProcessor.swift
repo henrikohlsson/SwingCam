@@ -47,12 +47,36 @@ struct DetectionOverlay {
     var mask: CGImage?
 }
 
-/// A finished shot with its strobe image.
+/// A finished shot with its strobe image and measured launch.
 struct CapturedShot: Identifiable {
     let id = UUID()
+    let timestamp = Date()
     let track: ShotTrack
+    let measurement: LaunchMeasurement?
     let strobe: UIImage?
     let strobeJPEG: Data?
+
+    /// The shot to send to the display. Club and flight are filled in there
+    /// (the display knows the selected club, which sets the estimated spin).
+    var shot: Shot? {
+        guard let m = measurement else { return nil }
+        return Shot(
+            timestamp: timestamp,
+            ballSpeed: m.ballSpeed,
+            launchAngle: m.launchAngle,
+            confidence: m.confidence,
+            trackedPoints: m.pointsUsed
+        )
+    }
+
+    /// Short summary for HUD captions and titles.
+    var summaryText: String {
+        guard let m = measurement else {
+            return "\(track.points.count) pts · no measurement"
+        }
+        return String(format: "%.1f mph · %.1f° · %d pts · %.0f%%",
+                      Units.mph(fromMps: m.ballSpeed), m.launchAngle, m.pointsUsed, m.confidence * 100)
+    }
 }
 
 /// Runs detection + the shot state machine on each frame and builds strobe
@@ -63,6 +87,8 @@ final class FrameProcessor {
     let shotDetector: ShotDetector
     let ring: FrameRingBuffer
     var debugMask = false
+    /// Up direction and scale used to turn the pixel track into speed and launch angle.
+    var geometry = CameraGeometry.upright
 
     private var lastProcessingMs = 0.0
     private var frameCounter = 0
@@ -118,6 +144,7 @@ final class FrameProcessor {
 
     /// Lighten-blends the buffered frames of the flight and draws the tracked points.
     private func makeStrobe(for track: ShotTrack) -> CapturedShot {
+        let measurement = LaunchCalculator.measure(track, geometry: geometry)
         let first = (track.points.first?.t ?? track.shotTime) - 0.001
         let last = (track.points.last?.t ?? track.shotTime) + 0.001
         var frames: [GrayImage] = []
@@ -130,10 +157,10 @@ final class FrameProcessor {
         if let addressFrame { frames.insert(addressFrame, at: 0) }
 
         guard let composite = Strobe.lighten(frames), let cg = Self.cgImage(composite) else {
-            return CapturedShot(track: track, strobe: nil, strobeJPEG: nil)
+            return CapturedShot(track: track, measurement: measurement, strobe: nil, strobeJPEG: nil)
         }
-        let image = StrobeRenderer.render(base: cg, track: track)
-        return CapturedShot(track: track, strobe: image, strobeJPEG: image.jpegData(compressionQuality: 0.75))
+        let image = StrobeRenderer.render(base: cg, track: track, measurement: measurement)
+        return CapturedShot(track: track, measurement: measurement, strobe: image, strobeJPEG: image.jpegData(compressionQuality: 0.75))
     }
 
     static func cgImage(_ image: GrayImage) -> CGImage? {
@@ -156,7 +183,7 @@ final class FrameProcessor {
 
 /// Draws the address circle and tracked points on a strobe image.
 enum StrobeRenderer {
-    static func render(base: CGImage, track: ShotTrack) -> UIImage {
+    static func render(base: CGImage, track: ShotTrack, measurement: LaunchMeasurement?) -> UIImage {
         let size = CGSize(width: base.width, height: base.height)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -183,8 +210,13 @@ enum StrobeRenderer {
                 }
             }
 
-            let speed = track.approximatePixelSpeed.map { String(format: "%.0f px/s", $0) } ?? "-"
-            let text = "\(track.points.count) points  \(speed)" as NSString
+            let text: NSString
+            if let m = measurement {
+                text = String(format: "%.1f mph  %.1f°  %d pts  %.0f%%",
+                              Units.mph(fromMps: m.ballSpeed), m.launchAngle, m.pointsUsed, m.confidence * 100) as NSString
+            } else {
+                text = "\(track.points.count) points, no measurement" as NSString
+            }
             text.draw(at: CGPoint(x: 8, y: 6), withAttributes: [
                 .font: UIFont.monospacedSystemFont(ofSize: 14, weight: .semibold),
                 .foregroundColor: UIColor.orange,

@@ -29,8 +29,8 @@ public struct TrackPoint: Codable, Equatable, Sendable {
     }
 }
 
-/// Everything measured in pixels for one shot. Calibration turns this into
-/// meters (milestone 6).
+/// Everything measured in pixels for one shot. `LaunchCalculator` turns this
+/// into ball speed and launch angle.
 public struct ShotTrack: Codable, Equatable, Sendable {
     /// Timestamp of the first frame where the ball had left the address.
     public var shotTime: Double

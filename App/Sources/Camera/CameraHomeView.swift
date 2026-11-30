@@ -1,18 +1,30 @@
 import SwiftUI
 import SwingCore
 
-/// Camera mode: 240 fps preview with ROI, live fps / light HUD, heartbeat to the display.
-/// Shot detection arrives in milestone 5.
+/// Camera mode: 240 fps preview with ROI, live HUD, shot detection and
+/// measurement; every measured shot is sent to the display phone.
 struct CameraHomeView: View {
     let onSwitchRole: () -> Void
+
+    /// Shots measured while the display was not connected; sent on reconnect.
+    private struct PendingShot {
+        let shot: Shot
+        let jpeg: Data?
+    }
+
+    private static let maxPendingShots = 20
 
     @StateObject private var peer = PeerConnection(mode: .camera)
     @StateObject private var capture = CaptureController()
     @StateObject private var bridge = PreviewBridge()
+    @StateObject private var gravity = GravitySensor()
     @Environment(\.scenePhase) private var scenePhase
 
     @AppStorage("roiJSON") private var roiJSON = ""
     @AppStorage("shutterDenominator") private var shutterDenominator = 2000.0
+    @AppStorage("scaleCorrection") private var scaleCorrection = 1.0
+    @State private var pendingShots: [PendingShot] = []
+    @State private var showCalibration = false
     @State private var roi = NormalizedRect.defaultROI
     @State private var editingROI = false
     @State private var testClub: Club = .iron7
@@ -80,8 +92,7 @@ struct CameraHomeView: View {
                                         .frame(width: 180)
                                         .clipShape(RoundedRectangle(cornerRadius: 6))
                                 }
-                                Text(String(format: "%d pts · %.0f px/s",
-                                            shot.track.points.count, shot.track.approximatePixelSpeed ?? 0))
+                                Text(shot.summaryText)
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.white)
                             }
@@ -103,16 +114,23 @@ struct CameraHomeView: View {
         .sheet(isPresented: $showClubPicker) { ClubPickerSheet(selection: $testClub) }
         .sheet(isPresented: $showVideoTest) { VideoTestView(cameraROI: roi) }
         .sheet(item: $enlargedShot) { shot in StrobeDetailView(shot: shot) }
+        .sheet(isPresented: $showCalibration) {
+            CalibrationView(capture: capture, gravity: gravity, scaleCorrection: $scaleCorrection)
+        }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             roi = Self.decodeROI(roiJSON) ?? .defaultROI
             capture.roi = roi
             capture.shutterDenominator = shutterDenominator
+            capture.onShot = { shot in send(shot) }
+            updateGeometry()
+            gravity.start()
             capture.start()
             peer.start()
         }
         .onDisappear {
             capture.stop()
+            gravity.stop()
             peer.stop()
             UIApplication.shared.isIdleTimerDisabled = false
         }
@@ -139,6 +157,12 @@ struct CameraHomeView: View {
         }
         .onReceive(capture.$device) { device in
             bridge.follow(device: device)
+        }
+        .onReceive(gravity.$up) { _ in updateGeometry() }
+        .onReceive(capture.$fieldOfView) { _ in updateGeometry() }
+        .onChange(of: scaleCorrection) { _, _ in updateGeometry() }
+        .onChange(of: peer.connectedPeers) { _, peers in
+            if !peers.isEmpty { flushPendingShots() }
         }
         .onReceive(heartbeat) { _ in
             guard peer.isConnected else { return }
@@ -222,6 +246,7 @@ struct CameraHomeView: View {
                     ForEach(shutterOptions, id: \.self) { Text("1/\(Int($0)) s").tag($0) }
                 }
                 Section("Detection") {
+                    Button { showCalibration = true } label: { Label("Calibration…", systemImage: "ruler") }
                     Button { showVideoTest = true } label: { Label("Video test…", systemImage: "film") }
                     Toggle(isOn: $showDebugMask) { Label("Debug mask", systemImage: "square.dashed") }
                     Button { capture.resetDetection() } label: { Label("Reset detection", systemImage: "arrow.counterclockwise") }
@@ -287,6 +312,40 @@ struct CameraHomeView: View {
     }
 
     // MARK: - Actions
+
+    private func updateGeometry() {
+        let up = gravity.up ?? (x: 0, y: -1)
+        capture.geometry = CameraGeometry(
+            upX: up.x,
+            upY: up.y,
+            scaleCorrection: scaleCorrection,
+            horizontalFOV: capture.fieldOfView
+        )
+    }
+
+    /// Sends a measured shot to the display, or keeps it until the display connects.
+    private func send(_ captured: CapturedShot) {
+        guard let shot = captured.shot else {
+            AppLog.shared.log("Shot not sent: no speed / launch measurement")
+            return
+        }
+        if peer.isConnected, peer.send(.shot(shot, strobeJPEG: captured.strobeJPEG)) { return }
+        pendingShots.append(PendingShot(shot: shot, jpeg: captured.strobeJPEG))
+        if pendingShots.count > Self.maxPendingShots {
+            pendingShots.removeFirst(pendingShots.count - Self.maxPendingShots)
+        }
+        AppLog.shared.log("Display not connected: \(pendingShots.count) shot(s) waiting")
+    }
+
+    private func flushPendingShots() {
+        guard !pendingShots.isEmpty else { return }
+        AppLog.shared.log("Sending \(pendingShots.count) waiting shot(s)")
+        var remaining: [PendingShot] = []
+        for item in pendingShots where !peer.send(.shot(item.shot, strobeJPEG: item.jpeg)) {
+            remaining.append(item)
+        }
+        pendingShots = remaining
+    }
 
     private func sendTestShot() {
         let shot = FakeShotGenerator.makeShot(club: testClub)

@@ -39,6 +39,35 @@ final class FrameProcessorTests: XCTestCase {
         let jpeg = try XCTUnwrap(shot.strobeJPEG)
         XCTAssertEqual(Array(jpeg.prefix(2)), [0xFF, 0xD8])
         XCTAssertEqual(shot.strobe?.size.width, 640)
+
+        // 40 px right and 12 px up per frame with an 8 px ball:
+        // 25.6 m/s horizontal, 7.7 m/s up → ≈26.7 m/s at ≈16.7°.
+        let m = try XCTUnwrap(shot.measurement)
+        XCTAssertEqual(m.ballSpeed, 26.7, accuracy: 2)
+        XCTAssertEqual(m.launchAngle, 16.7, accuracy: 2)
+        XCTAssertEqual(m.direction, 1)
+        let sent = try XCTUnwrap(shot.shot)
+        XCTAssertFalse(sent.isSimulated)
+        XCTAssertNil(sent.carry)
+    }
+
+    func testVideoGeometryFromTransform() {
+        // Identity: stored frame is already upright.
+        let upright = VideoAnalyzer.videoGeometry(.identity)
+        XCTAssertEqual(upright.upX, 0, accuracy: 1e-9)
+        XCTAssertEqual(upright.upY, -1, accuracy: 1e-9)
+        // Rotated 180°: up points down in the stored frame.
+        let flipped = VideoAnalyzer.videoGeometry(CGAffineTransform(rotationAngle: .pi))
+        XCTAssertEqual(flipped.upY, 1, accuracy: 1e-9)
+    }
+
+    func testGravityToImageUp() throws {
+        // Phone in landscape, top to the left: gravity along device −x → image up is −y.
+        let up = try XCTUnwrap(GravitySensor.imageUp(gravityX: -1, gravityY: 0))
+        XCTAssertEqual(up.x, 0, accuracy: 1e-9)
+        XCTAssertEqual(up.y, -1, accuracy: 1e-9)
+        // Phone flat on a table: no usable direction.
+        XCTAssertNil(GravitySensor.imageUp(gravityX: 0.05, gravityY: 0.05))
     }
 
     func testGrayToCGImage() throws {

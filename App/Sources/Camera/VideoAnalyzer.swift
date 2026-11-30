@@ -112,6 +112,14 @@ final class VideoAnalyzer: ObservableObject {
         isRunning = false
     }
 
+    /// Frames come out of the reader in the stored (sensor) orientation; the track's
+    /// transform rotates them upright for playback. World-up in the stored frame is the
+    /// display-up vector (0, −1) mapped back through the inverse (transposed) rotation.
+    nonisolated static func videoGeometry(_ t: CGAffineTransform) -> CameraGeometry {
+        let stored = UserDefaults.standard.object(forKey: "scaleCorrection") as? Double ?? 1
+        return CameraGeometry(upX: -t.b, upY: -t.d, scaleCorrection: stored)
+    }
+
     nonisolated private static func run(
         asset: AVAsset,
         roi: NormalizedRect,
@@ -123,6 +131,7 @@ final class VideoAnalyzer: ObservableObject {
         let durationTime = try await asset.load(.duration)
         let frameRate = try await track.load(.nominalFrameRate)
         let naturalSize = try await track.load(.naturalSize)
+        let transform = try await track.load(.preferredTransform)
         let duration = durationTime.seconds
         let nominalFPS = Double(frameRate)
 
@@ -140,6 +149,7 @@ final class VideoAnalyzer: ObservableObject {
             capacity: CaptureController.ringCapacity
         )
         let processor = FrameProcessor(ring: ring)
+        processor.geometry = Self.videoGeometry(transform)
         var frame = GrayImage(width: ring.width, height: ring.height)
         var shots: [CapturedShot] = []
         var summary = Summary()
@@ -257,8 +267,22 @@ struct VideoTestView: View {
                                 .listRowInsets(EdgeInsets())
                                 .onTapGesture { enlarged = shot }
                         }
-                        row("Tracked points", "\(shot.track.points.count)")
-                        row("Pixel speed", String(format: "%.0f px/s", shot.track.approximatePixelSpeed ?? 0))
+                        if let m = shot.measurement {
+                            row("Ball speed", String(format: "%.1f mph  (%.1f m/s)", Units.mph(fromMps: m.ballSpeed), m.ballSpeed))
+                            row("Launch angle", String(format: "%.1f°  (toward %@)", m.launchAngle, m.direction > 0 ? "right" : "left"))
+                            if let flight = shot.shot.map({ FlightModel.complete($0) }), let carry = flight.carry {
+                                row("Carry (spin estimated)", String(format: "%.0f m / %.0f yd", carry, Units.yards(fromMeters: carry)))
+                            }
+                            row("Confidence", String(format: "%.0f %%", m.confidence * 100))
+                            row("Points used", "\(m.pointsUsed) of \(shot.track.points.count), rms \(String(format: "%.1f", m.rmsPixels)) px")
+                            row("Scale", String(format: "%.2f mm / px", m.metersPerPixel * 1000))
+                            ForEach(m.warnings, id: \.self) { warning in
+                                Text(warning).font(.footnote).foregroundStyle(Theme.warning)
+                            }
+                        } else {
+                            row("Tracked points", "\(shot.track.points.count)")
+                            Text("Too few points to measure speed.").foregroundStyle(Theme.warning)
+                        }
                         row("Ball radius at address", String(format: "%.1f px", shot.track.address.radius))
                     }
                 }
@@ -310,8 +334,7 @@ struct StrobeDetailView: View {
                     Text("No image").foregroundStyle(Theme.label)
                 }
             }
-            .navigationTitle(String(format: "%d points · %.0f px/s",
-                                    shot.track.points.count, shot.track.approximatePixelSpeed ?? 0))
+            .navigationTitle(shot.summaryText)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

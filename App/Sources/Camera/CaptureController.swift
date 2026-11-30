@@ -59,6 +59,8 @@ final class CaptureController: NSObject, ObservableObject {
     @Published private(set) var errorText: String?
     /// Set once the camera is configured, so the preview can follow rotation.
     @Published private(set) var device: AVCaptureDevice?
+    /// Horizontal field of view of the active format, degrees.
+    @Published private(set) var fieldOfView: Double?
 
     let session = AVCaptureSession()
 
@@ -72,11 +74,18 @@ final class CaptureController: NSObject, ObservableObject {
     private let settingsLock = NSLock()
     private var _roi = NormalizedRect.defaultROI
     private var _shutterDenominator = 2000.0
+    private var _geometry = CameraGeometry.upright
 
     /// Region of interest in normalized sensor coordinates.
     var roi: NormalizedRect {
         get { settingsLock.lock(); defer { settingsLock.unlock() }; return _roi }
         set { settingsLock.lock(); _roi = newValue; settingsLock.unlock() }
+    }
+
+    /// Up direction, scale correction and field of view for speed / launch.
+    var geometry: CameraGeometry {
+        get { settingsLock.lock(); defer { settingsLock.unlock() }; return _geometry }
+        set { settingsLock.lock(); _geometry = newValue; settingsLock.unlock() }
     }
 
     /// Target shutter as 1/x seconds (e.g. 2000).
@@ -230,8 +239,12 @@ final class CaptureController: NSObject, ObservableObject {
         let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
         formatText = "\(dims.width)x\(dims.height) @ 240"
         log.log("Format \(formatText), ISO \(format.minISO)-\(format.maxISO), min exposure 1/\(Int(1 / format.minExposureDuration.seconds)) s")
+        let fov = Double(format.videoFieldOfView)
         currentDevice = device
-        DispatchQueue.main.async { self.device = device }
+        DispatchQueue.main.async {
+            self.device = device
+            self.fieldOfView = fov > 0 ? fov : nil
+        }
     }
 
     /// Prefers 1280x720 (less data per frame), falls back to 1920x1080, both at 240 fps.
@@ -313,6 +326,7 @@ extension CaptureController: AVCaptureVideoDataOutputSampleBufferDelegate {
         ring.append(frame)
 
         let currentROI = roi
+        processor.geometry = geometry
         let result = processor.process(frame, roi: currentROI)
 
         frameCounter += 1
@@ -321,8 +335,8 @@ extension CaptureController: AVCaptureVideoDataOutputSampleBufferDelegate {
         }
 
         if let shot = result.shot {
-            log.log(String(format: "SHOT: %d points, %.0f px/s, address r=%.1f px",
-                           shot.track.points.count, shot.track.approximatePixelSpeed ?? 0, shot.track.address.radius))
+            log.log(String(format: "SHOT: %@, address r=%.1f px%@", shot.summaryText, shot.track.address.radius,
+                           shot.measurement.map { $0.warnings.isEmpty ? "" : " (" + $0.warnings.joined(separator: ", ") + ")" } ?? ""))
             DispatchQueue.main.async {
                 self.lastShot = shot
                 self.onShot?(shot)

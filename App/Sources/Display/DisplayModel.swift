@@ -58,6 +58,11 @@ final class DisplayModel: ObservableObject {
         if !(shot.isSimulated && shot.club != nil) {
             tagged.club = selectedClub
         }
+        // Camera shots carry only ball speed and launch; spin (estimated from the club)
+        // and carry / apex / descent / flight time come from the flight model here.
+        if tagged.carry == nil {
+            tagged = FlightModel.complete(tagged)
+        }
         let record = ShotRecord(shot: tagged, strobeJPEG: strobe)
         context.insert(record)
         record.session = currentSession
